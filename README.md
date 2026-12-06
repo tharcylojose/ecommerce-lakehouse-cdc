@@ -11,6 +11,14 @@ Plataforma de Engenharia de Dados para um ecossistema de e-commerce que combina 
 
 ---
 
+## Camada OLTP Poliglota em Execução
+
+![FastAPI OLTP Swagger Live](docs/lakehouse-fastapi-live.png)
+
+> Execução real do endpoint `GET /stats/oltp` consolidando transações em **PostgreSQL 16 (`wal_level=logical`)** e eventos de clickstream/caos em **MongoDB 7 (`Replica Set rs0`)**.
+
+---
+
 ## Arquitetura (Camada Transacional & Prontidão CDC)
 
 ```mermaid
