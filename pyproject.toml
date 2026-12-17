@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "ecommerce-lakehouse-cdc"
 version = "0.1.0"
@@ -23,6 +27,9 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "ruff>=0.6.0",
 ]
+
+[tool.setuptools.packages.find]
+include = ["services*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
