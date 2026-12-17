@@ -1,0 +1,120 @@
+services:
+  # ==========================================================================
+  # CAMADA OLTP POLYGLOT (Fase 1)
+  # ==========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: lh_postgres_oltp
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pwd}
+      POSTGRES_DB: ${POSTGRES_DB:-ecommerce_oltp}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "max_replication_slots=10"
+    volumes:
+      - postgres_oltp_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lakehouse} -d ${POSTGRES_DB:-ecommerce_oltp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lakehouse_net
+
+  mongo:
+    image: mongo:7.0
+    container_name: lh_mongo_oltp
+    restart: unless-stopped
+    mem_limit: 768m
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.3"]
+    ports:
+      - "${MONGO_PORT:-27018}:27017"
+    volumes:
+      - mongo_oltp_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - lakehouse_net
+
+  mongo-init-replica:
+    image: mongo:7.0
+    container_name: lh_mongo_init_rs
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - ./infra/mongo/init-rs.js:/scripts/init-rs.js:ro
+    entrypoint: ["mongosh", "--host", "mongo:27017", "/scripts/init-rs.js"]
+    restart: "no"
+    networks:
+      - lakehouse_net
+
+  api:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    container_name: lh_fastapi_oltp
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongo-init-replica:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pwd}
+      POSTGRES_DB: ${POSTGRES_DB:-ecommerce_oltp}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGO_DB: ${MONGO_DB:-ecommerce_events}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 8s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lakehouse_net
+
+  simulator:
+    build:
+      context: ./services/simulator
+      dockerfile: Dockerfile
+    container_name: lh_traffic_simulator
+    profiles: ["oltp"]
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: http://api:8000
+      SIMULATOR_INTERVAL_SEC: ${SIMULATOR_INTERVAL_SEC:-1.5}
+      CHAOS_RATE: ${CHAOS_RATE:-0.08}
+    networks:
+      - lakehouse_net
+
+volumes:
+  postgres_oltp_data:
+  mongo_oltp_data:
+
+networks:
+  lakehouse_net:
+    name: ecommerce_lakehouse_net
