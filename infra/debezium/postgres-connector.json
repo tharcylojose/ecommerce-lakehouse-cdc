@@ -1,0 +1,26 @@
+{
+  "name": "postgres-oltp-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+    "plugin.name": "pgoutput",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "lakehouse",
+    "database.password": "lakehouse_pwd",
+    "database.dbname": "ecommerce_oltp",
+    "topic.prefix": "cdc.postgres",
+    "table.include.list": "public.clientes,public.produtos,public.pedidos,public.itens_pedido",
+    "publication.name": "dbz_ecommerce_pub",
+    "publication.autocreate.mode": "disabled",
+    "slot.name": "debezium_ecommerce_slot",
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "double",
+    "time.precision.mode": "adaptive_time_microseconds",
+    "tombstones.on.delete": "false",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false"
+  }
+}
