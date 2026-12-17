@@ -1,0 +1,9 @@
+kafka:
+  brokers:
+    - kafka:29092
+
+connect:
+  enabled: true
+  clusters:
+    - name: debezium-cdc
+      url: http://debezium-connect:8083
