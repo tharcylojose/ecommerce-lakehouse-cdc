@@ -1,0 +1,5 @@
+confluent-kafka==2.6.1
+boto3==1.35.76
+pandas==2.2.3
+pyarrow==18.1.0
+pandera==0.22.1
