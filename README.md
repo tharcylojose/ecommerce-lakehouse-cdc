@@ -9,9 +9,9 @@
 ![Kafka](https://img.shields.io/badge/Apache_Kafka-KRaft_Mode-231F20?logo=apachekafka&logoColor=white)
 ![Debezium](https://img.shields.io/badge/Debezium_2.7-Real--Time_CDC-FF6600)
 ![MinIO](https://img.shields.io/badge/MinIO_S3-Parquet_%2B_DLQ-C72E49?logo=minio&logoColor=white)
-![Pandera](https://img.shields.io/badge/Pandera-Data_Quality_Gate-6E40C9)
+![dbt](https://img.shields.io/badge/dbt_%2B_DuckDB-Medallion_%26_SCD2-FF694B?logo=dbt&logoColor=white)
 
-Plataforma fim-a-fim de Engenharia de Dados simulando um ecossistema real de e-commerce com **Polyglot Persistence (PostgreSQL 16 + MongoDB 7 Replica Set)**, captura de mudanças em tempo real (**CDC com Debezium + Apache Kafka KRaft**) e **Data Lakehouse em Parquet no MinIO S3** protegido por contratos **Pandera** e **Dead Letter Queue (DLQ)**.
+Plataforma fim-a-fim de Engenharia de Dados simulando um ecossistema real de e-commerce com **Polyglot Persistence (PostgreSQL 16 + MongoDB 7 Replica Set)**, **CDC em tempo real (Debezium + Kafka KRaft)**, **Data Lakehouse em Parquet no MinIO S3** protegido por **Pandera + DLQ**, e modelagem dimensional **Medallion (Silver/Gold Star Schema + SCD Tipo 2)** com **dbt + DuckDB**.
 
 ---
 
@@ -23,48 +23,34 @@ Plataforma fim-a-fim de Engenharia de Dados simulando um ecossistema real de e-c
 
 ---
 
-## Arquitetura (OLTP Poliglota + Streaming CDC + Data Lakehouse Bronze & DLQ)
+## Arquitetura Medallion Fim-a-Fim (OLTP → CDC → Bronze/DLQ → Silver → Gold Star Schema)
 
 ```mermaid
 flowchart LR
-    subgraph Traffic["Simulação de Jornada & Caos"]
-        Sim["Traffic & Chaos Runner"]
+    subgraph OLTP["Polyglot OLTP"]
+        Sim["Traffic & Chaos Runner"] --> API["FastAPI Async"]
+        API --> PG[("PostgreSQL 16\n(WAL Logical)")]
+        API --> MG[("MongoDB 7\n(ReplicaSet rs0)")]
     end
 
-    subgraph App["Camada de Aplicação"]
-        API["FastAPI Assíncrona"]
+    subgraph CDC["Streaming & CDC"]
+        PG -->|" before + after "| DBZ["Debezium 2.7"]
+        MG -->|" Change Streams "| DBZ
+        DBZ --> KF[("Kafka 3.8 KRaft")]
     end
 
-    subgraph OLTP["Polyglot Persistence (OLTP)"]
-        PG[("PostgreSQL 16\n(WAL Logical + pgoutput)")]
-        MG[("MongoDB 7\n(ReplicaSet rs0 + Change Streams)")]
+    subgraph Bronze["Bronze & Quality Gate"]
+        KF --> ING["Bronze Ingestor\n(Pandera + PyArrow)"]
+        ING -->|" Parquet Snappy "| BRZ[("s3://bronze")]
+        ING -->|" Anomalias Caos "| QRT[("s3://quarantine\n+ dlq.cdc.events")]
     end
 
-    subgraph CDC["Streaming & Change Data Capture"]
-        DBZ["Debezium Connect 2.7"]
-        KF[("Apache Kafka 3.8\n(KRaft - Sem Zookeeper)")]
-        DLQ_T[("Tópico Kafka\ndlq.cdc.events")]
-        UI["Redpanda Console (:8085)"]
+    subgraph Medallion["Analytics Engineering (dbt + DuckDB httpfs)"]
+        BRZ --> SLV[("s3://silver\n(Deduplicação CDC + Tombstones)")]
+        SLV --> SCD["dbt Snapshots\n(SCD Tipo 2)"]
+        SLV --> GLD[("s3://gold\n(Kimball Star Schema)")]
+        SCD --> GLD
     end
-
-    subgraph Lake["Data Lakehouse S3 (MinIO + Pandera Gate)"]
-        ING["Bronze Micro-Batch Ingestor\n(Pandera + PyArrow)"]
-        BRZ[("s3://bronze\n(Parquet Snappy Hive-Partitioned)")]
-        QRT[("s3://quarantine\n(Forensic JSONL)")]
-    end
-
-    Sim -->|" Pedidos, Clientes e Mutações SCD2 "| API
-    Sim -->|" Clickstream, Reviews e Caos (8%) "| API
-    API --> PG
-    API --> MG
-    PG -->|" before + after "| DBZ
-    MG -->|" Oplog Stream "| DBZ
-    DBZ --> KF
-    KF --> UI
-    KF -->|" Manual Offset Commit "| ING
-    ING -->|" Linhas Íntegras "| BRZ
-    ING -->|" Poison-Pill Isolation "| QRT
-    ING -->|" Alerta DLQ "| DLQ_T
 ```
 
 ---
@@ -74,56 +60,50 @@ flowchart LR
 | Camada | Tecnologia | Papel no Projeto |
 | :--- | :--- | :--- |
 | **API Transacional** | FastAPI + Pydantic v2 | Validação de contratos na borda, rotas assíncronas e telemetria operacional |
-| **OLTP Relacional** | PostgreSQL 16 | Dados transacionais (`clientes`, `produtos`, `pedidos`, `itens_pedido`) com `wal_level=logical` |
-| **OLTP NoSQL** | MongoDB 7 (`rs0`) | Clickstream de navegação e avaliações com atributos variáveis por categoria de produto |
-| **Change Data Capture** | Debezium Connect 2.7 | Captura não-intrusiva de `INSERT`, `UPDATE` e `DELETE` via `pgoutput` e Mongo *Change Streams* |
-| **Streaming Broker** | Apache Kafka 3.8 (KRaft) | Barramento de eventos distribuído sem Zookeeper + tópico dedicado `dlq.cdc.events` |
-| **Object Storage S3** | MinIO | Data Lakehouse compatível com AWS S3 separado nos buckets `bronze`, `silver`, `gold` e `quarantine` |
-| **Data Quality & Formato** | Pandera + PyArrow | Validação vetorial em nível de linha (*lazy*), isolamento de *poison pills* e escrita colunar Parquet (Snappy) |
-| **Qualidade & CI/CD** | Pytest + Ruff + GitHub Actions | Testes de contratos, parser CDC, roundtrip Parquet, quarentena DLQ e pipeline CI automatizado |
+| **OLTP Relacional & NoSQL** | PostgreSQL 16 + MongoDB 7 | Pedidos/clientes/catálogo (`wal_level=logical`) e clickstream/reviews (`ReplicaSet rs0`) |
+| **Streaming & CDC** | Debezium 2.7 + Kafka KRaft | Captura de mudanças em tempo real sem *dual-writes* nem Zookeeper |
+| **Data Lake & Quality Gate** | MinIO S3 + Pandera + PyArrow | Ingestão micro-batch em Parquet (Snappy) com *Poison-Pill Isolation* e *Dead Letter Queue* |
+| **Transformação & Warehouse** | dbt + DuckDB (`httpfs`) | Deduplicação CDC idempotente, histórico temporal **SCD Tipo 2** e **Star Schema** colunar |
+| **Qualidade & CI/CD** | Pytest + dbt test + Ruff + Actions |Mais de 40 validações automatizadas de código, contratos de dados e integridade referencial |
 
 ---
 
-## Decisões de Engenharia Aplicadas
+## Modelagem Dimensional (Camada Gold — Kimball Star Schema)
 
-- **Micro-Batching & Commit Manual Síncrono (`At-Least-Once`):** O consumidor Bronze opera com `enable.auto.commit=False`, acumulando micro-lotes para evitar o *Small Files Problem* no Object Storage e só confirmando o *offset* no Kafka após a gravação atômica no MinIO S3 e na DLQ.
-- **Poison-Pill Isolation com Pandera:** Em vez de travar o lote inteiro ao encontrar dados sujos vindos do MongoDB *schemaless*, a validação `lazy=True` separa exatamente os índices reprovados, desviando anomalias para `s3://quarantine` e `dlq.cdc.events` com o rastreio da coluna e regra violada.
-- **Schemas PyArrow Explícitos & Particionamento Hive:** Todos os arquivos Parquet na camada Bronze seguem schemas colunares estritos (`ARROW_SCHEMAS`) comprimidos com *Snappy* e particionados em `source=.../entity=.../dt=YYYY-MM-DD/`, preservando metadados CDC (`_cdc_op`, `_cdc_ts_ms`, `_before_json`) e suportando *tombstones* de exclusão lógica.
-- **CDC Desacoplado (`before` + `after`) & Baixo Footprint de RAM:** `REPLICA IDENTITY FULL` no Postgres, *Change Streams* no MongoDB e Kafka em modo **KRaft** com limites explícitos de JVM.
+- **`dim_clientes` & `dim_produtos` (SCD Tipo 2):** Construídas sobre `dbt snapshots` (`snp_clientes_scd2`, `snp_produtos_scd2`), preservando cada versão histórica de cidade, segmento e preço com `valid_from`, `valid_to` e `eh_versao_atual`. `dim_produtos` integra também nota média e sentimento das avaliações do MongoDB.
+- **`dim_calendario`:** Dimensão temporal contínua gerada nativamente no DuckDB com atributos fiscais e indicadores de fim de semana.
+- **`fato_pedidos` & `fato_itens_pedido`:** Joins temporais *Point-in-Time SCD2* (`criado_em` dentro da janela `[valid_from, valid_to)`), associando cada compra exatamente ao perfil/preço vigente no instante da transação e calculando margem bruta por item.
+- **`fato_funil_conversao` (Fato Poliglota):** Une as sessões de navegação do MongoDB (`page_view → product_view → add_to_cart → checkout`) aos pedidos faturados no PostgreSQL para medir conversão omnichannel real por `utm_source` e `device`.
 
 ---
 
 ## 🚀 Como Executar
 
-### Subindo OLTP + CDC + Lakehouse Bronze Completo
-
 No **Windows PowerShell**:
 
 ```powershell
-# Sobe Postgres, Mongo rs0, FastAPI, Kafka KRaft, Debezium, MinIO S3, Bronze Ingestor e Simulador
+# 1. Sobe OLTP + Kafka/Debezium CDC + MinIO S3 + Bronze Ingestor + Simulador
 ./tasks.ps1 up-lakehouse
 
-# Consulta volume e quantidade de arquivos Parquet / Quarentena nos buckets do MinIO
-./tasks.ps1 lakehouse-status
+# 2. Executa transformação dbt-duckdb (Silver -> SCD2 Snapshots -> Gold + Testes + Export S3)
+./tasks.ps1 dbt-build
 
-# Verifica conectores CDC e estatísticas OLTP
-./tasks.ps1 cdc-status
-./tasks.ps1 status
+# 3. Verifica arquivos Parquet materializados nos buckets bronze, silver, gold e quarantine
+./tasks.ps1 lakehouse-status
 ```
 
 No **Linux / macOS / WSL**:
 
 ```bash
 make up-lakehouse
+make dbt-build
 make lakehouse-status
-make cdc-status
 ```
 
 ### Interfaces disponíveis localmente
-- **MinIO S3 Console (Buckets Bronze & Quarantine):** `http://localhost:9001` (`minioadmin` / `minioadmin123`)
+- **MinIO S3 Console (`bronze`, `silver`, `gold`, `quarantine`):** `http://localhost:9001` (`minioadmin` / `minioadmin123`)
 - **Redpanda Console (Tópicos Kafka, CDC & DLQ):** `http://localhost:8085`
 - **Swagger UI (FastAPI OLTP):** `http://localhost:8000/docs`
-- **Debezium Connect REST API:** `http://localhost:8083/connectors`
 
 ---
 
@@ -131,5 +111,5 @@ make cdc-status
 
 ```powershell
 ./tasks.ps1 lint    # Análise estática e formatação com Ruff
-./tasks.ps1 test    # Suíte unitária e de integração ao vivo (OLTP + CDC + Bronze Parquet & DLQ)
+./tasks.ps1 test    # Suíte completa Pytest + compilação/integração dbt Medallion & SCD2
 ```

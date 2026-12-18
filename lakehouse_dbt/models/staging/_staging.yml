@@ -1,0 +1,83 @@
+version: 2
+
+models:
+  - name: stg_clientes
+    description: "Clientes deduplicados da camada Bronze CDC (PostgreSQL)."
+    columns:
+      - name: cliente_id
+        tests: [unique, not_null]
+      - name: email
+        tests: [unique, not_null]
+      - name: segmento_atual
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["bronze", "silver", "gold", "vip"]
+
+  - name: stg_produtos
+    description: "Catálogo de produtos deduplicado com cálculo de margem."
+    columns:
+      - name: produto_id
+        tests: [unique, not_null]
+      - name: sku
+        tests: [unique, not_null]
+      - name: preco_atual
+        tests: [not_null]
+
+  - name: stg_pedidos
+    description: "Pedidos deduplicados com status transacional consolidado."
+    columns:
+      - name: pedido_id
+        tests: [unique, not_null]
+      - name: cliente_id
+        tests: [not_null]
+      - name: status_pedido
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["criado", "pago", "enviado", "entregue", "cancelado"]
+
+  - name: stg_itens_pedido
+    description: "Linhas de itens por pedido deduplicadas."
+    columns:
+      - name: item_pedido_id
+        tests: [unique, not_null]
+      - name: pedido_id
+        tests: [not_null]
+      - name: produto_id
+        tests: [not_null]
+
+  - name: stg_clickstream_events
+    description: "Eventos de clickstream validados pelo Pandera e deduplicados por _id."
+    columns:
+      - name: evento_id
+        tests: [unique, not_null]
+      - name: session_id
+        tests: [not_null]
+      - name: event_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - "page_view"
+                  - "product_view"
+                  - "search"
+                  - "add_to_cart"
+                  - "remove_from_cart"
+                  - "checkout_start"
+                  - "purchase_completed"
+
+  - name: stg_product_reviews
+    description: "Avaliações de produtos do MongoDB enriquecidas com sentimento."
+    columns:
+      - name: review_id
+        tests: [unique, not_null]
+      - name: faixa_sentimento
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["positivo", "neutro", "negativo"]

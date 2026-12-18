@@ -87,22 +87,27 @@ def test_integracao_cdc_tempo_real_postgres_e_mongo() -> None:
     assert "postgres-oltp-connector" in conectores
     assert "mongo-oltp-connector" in conectores
 
-    # 1. Prepara consumer apontando para o final dos tópicos antes de disparar mutações
+    # 1. Posiciona o consumer exatamente no high-watermark atual antes de disparar mutações
     group_id = f"pytest-cdc-verifier-{uuid.uuid4().hex[:8]}"
     consumer = confluent_kafka.Consumer(
         {
             "bootstrap.servers": "localhost:9092",
             "group.id": group_id,
-            "auto.offset.reset": "earliest",
             "enable.auto.commit": False,
         }
     )
-    consumer.subscribe(
-        [
-            "cdc.postgres.public.produtos",
-            "cdc.mongo.ecommerce_events.clickstream_events",
-        ]
-    )
+    topicos_alvo = [
+        "cdc.postgres.public.produtos",
+        "cdc.mongo.ecommerce_events.clickstream_events",
+    ]
+    particoes_fim = []
+    for nome_topico in topicos_alvo:
+        _, high_offset = consumer.get_watermark_offsets(
+            confluent_kafka.TopicPartition(nome_topico, 0),
+            timeout=5.0,
+        )
+        particoes_fim.append(confluent_kafka.TopicPartition(nome_topico, 0, high_offset))
+    consumer.assign(particoes_fim)
 
     try:
         # 2. Dispara UPDATE real de preço no PostgreSQL via FastAPI

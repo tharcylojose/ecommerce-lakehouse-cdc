@@ -1,0 +1,83 @@
+version: 2
+
+models:
+  - name: dim_calendario
+    description: "Dimensão Calendário (2025-2027)."
+    columns:
+      - name: data_sk
+        tests: [unique, not_null]
+      - name: data
+        tests: [unique, not_null]
+
+  - name: dim_clientes
+    description: "Dimensão Clientes com histórico temporal SCD Tipo 2."
+    columns:
+      - name: cliente_sk
+        tests: [unique, not_null]
+      - name: cliente_id
+        tests: [not_null]
+
+  - name: dim_produtos
+    description: "Dimensão Produtos com histórico SCD Tipo 2 + métricas de reviews NoSQL."
+    columns:
+      - name: produto_sk
+        tests: [unique, not_null]
+      - name: produto_id
+        tests: [not_null]
+
+  - name: fato_pedidos
+    description: "Tabela Fato de Pedidos com join temporal SCD2 em dim_clientes."
+    columns:
+      - name: pedido_id
+        tests: [unique, not_null]
+      - name: cliente_sk
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_clientes')
+                field: cliente_sk
+      - name: data_sk
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_calendario')
+                field: data_sk
+
+  - name: fato_itens_pedido
+    description: "Tabela Fato de Itens de Pedido com margem por SKU e join SCD2 em dim_produtos."
+    columns:
+      - name: item_pedido_id
+        tests: [unique, not_null]
+      - name: pedido_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fato_pedidos')
+                field: pedido_id
+      - name: produto_sk
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_produtos')
+                field: produto_sk
+
+  - name: fato_funil_conversao
+    description: "Tabela Fato Poliglota cruzando sessões do MongoDB com receita do PostgreSQL."
+    columns:
+      - name: session_id
+        tests: [unique, not_null]
+      - name: etapa_maxima_funil
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - "0_apenas_page_view"
+                  - "1_visualizou_produto"
+                  - "2_adicionou_carrinho"
+                  - "3_checkout_iniciado"
+                  - "4_compra_concluida"
