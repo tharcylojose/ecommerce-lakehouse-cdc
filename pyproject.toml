@@ -20,6 +20,10 @@ dependencies = [
     "faker>=28.0.0",
     "python-dotenv>=1.0.1",
     "confluent-kafka>=2.6.0",
+    "boto3>=1.35.0",
+    "pandas>=2.2.0",
+    "pyarrow>=17.0.0",
+    "pandera>=0.20.0",
 ]
 
 [project.optional-dependencies]
@@ -47,4 +51,4 @@ select = ["E", "F", "I", "UP", "B"]
 ignore = ["B008"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "chaos", "cdc_envelope", "register_connectors"]
+known-first-party = ["app", "chaos", "cdc_envelope", "register_connectors", "contracts", "init_buckets"]
