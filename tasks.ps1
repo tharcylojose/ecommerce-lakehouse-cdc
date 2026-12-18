@@ -2,15 +2,16 @@
 .SYNOPSIS
     Automação nativa para Windows PowerShell da plataforma E-commerce Lakehouse & CDC.
 .EXAMPLE
-    ./tasks.ps1 up-cdc
-    ./tasks.ps1 cdc-status
-    ./tasks.ps1 simulate 20
+    ./tasks.ps1 up-lakehouse
+    ./tasks.ps1 lakehouse-status
+    ./tasks.ps1 ingest-bronze
     ./tasks.ps1 test
 #>
 param(
     [Parameter(Position = 0)]
     [ValidateSet(
         "up-oltp", "up-core", "up-cdc", "up-cdc-core",
+        "up-lakehouse", "ingest-bronze", "lakehouse-status",
         "register-cdc", "cdc-status",
         "simulate", "status", "health", "test", "lint", "logs", "down", "clean", "help"
     )]
@@ -38,6 +39,21 @@ switch ($Task) {
     "up-cdc-core" {
         Write-Host "Subindo OLTP + Streaming CDC (sem simulador contínuo)..." -ForegroundColor Cyan
         docker compose --profile cdc up -d --build postgres mongo mongo-init-replica api kafka debezium-connect debezium-init-connectors kafka-ui
+    }
+    "up-lakehouse" {
+        Write-Host "Subindo OLTP + CDC + Lakehouse Bronze (MinIO S3 + Pandera Gate + DLQ + Simulator)..." -ForegroundColor Cyan
+        docker compose --profile lakehouse up -d --build
+    }
+    "ingest-bronze" {
+        Write-Host "Executando ciclo controlado (--drain) do Bronze Ingestor..." -ForegroundColor Cyan
+        docker compose --profile lakehouse run --rm --no-deps bronze-ingestor python ingestor.py --drain
+    }
+    "lakehouse-status" {
+        if (Test-Path ".venv\Scripts\python.exe") {
+            .\.venv\Scripts\python.exe infra/minio/init_buckets.py --status-only
+        } else {
+            python infra/minio/init_buckets.py --status-only
+        }
     }
     "register-cdc" {
         python infra/debezium/register_connectors.py
@@ -70,27 +86,25 @@ switch ($Task) {
         }
     }
     "logs" {
-        docker compose --profile cdc logs -f
+        docker compose --profile lakehouse logs -f
     }
     "down" {
-        docker compose --profile oltp --profile cdc down
+        docker compose --profile oltp --profile cdc --profile lakehouse down
     }
     "clean" {
-        docker compose --profile oltp --profile cdc down -v
+        docker compose --profile oltp --profile cdc --profile lakehouse down -v
     }
     default {
         Write-Host "`nComandos disponíveis (./tasks.ps1 <comando>):" -ForegroundColor Yellow
-        Write-Host "  up-oltp       -> Sobe apenas OLTP (Postgres, Mongo rs0, FastAPI e Simulador)"
-        Write-Host "  up-cdc        -> Sobe OLTP + CDC Completo (Kafka KRaft, Debezium, UI em :8085 e Simulador)"
-        Write-Host "  up-cdc-core   -> Sobe OLTP + CDC (sem simulador em loop infinito)"
-        Write-Host "  register-cdc  -> Registra/atualiza conectores Debezium via REST API"
-        Write-Host "  cdc-status    -> Exibe saúde das tasks dos conectores Postgres e MongoDB"
-        Write-Host "  simulate      -> Dispara lote controlado de jornadas + caos (ex: ./tasks.ps1 simulate 30)"
-        Write-Host "  health        -> Verifica saúde da API OLTP"
-        Write-Host "  status        -> Mostra contagem ao vivo das tabelas SQL e coleções MongoDB"
-        Write-Host "  test          -> Executa a suíte de testes automatizados (pytest)"
-        Write-Host "  lint          -> Verifica qualidade e formatação do código (ruff)"
-        Write-Host "  down          -> Para e remove os containers"
-        Write-Host "  clean         -> Para tudo e apaga os volumes de dados`n"
+        Write-Host "  up-oltp          -> Sobe apenas OLTP (Postgres, Mongo rs0, FastAPI e Simulador)"
+        Write-Host "  up-cdc           -> Sobe OLTP + CDC Completo (Kafka KRaft, Debezium e UI :8085)"
+        Write-Host "  up-lakehouse     -> Sobe OLTP + CDC + Lakehouse Bronze (MinIO :9001 + Bronze Ingestor + DLQ)"
+        Write-Host "  ingest-bronze    -> Drena eventos pendentes do Kafka para Parquet/DLQ e mostra resumo"
+        Write-Host "  lakehouse-status -> Lista contagem de arquivos e tamanho nos buckets do MinIO"
+        Write-Host "  cdc-status       -> Exibe saúde das tasks dos conectores Postgres e MongoDB"
+        Write-Host "  simulate         -> Dispara lote controlado de jornadas + caos (ex: ./tasks.ps1 simulate 30)"
+        Write-Host "  health / status  -> Verifica saúde da API e contagens OLTP"
+        Write-Host "  test / lint      -> Executa pytest e ruff"
+        Write-Host "  down / clean     -> Para containers (clean também remove volumes)`n"
     }
 }

@@ -98,7 +98,7 @@ services:
       context: ./services/simulator
       dockerfile: Dockerfile
     container_name: lh_traffic_simulator
-    profiles: ["oltp", "cdc"]
+    profiles: ["oltp", "cdc", "lakehouse"]
     restart: unless-stopped
     mem_limit: 256m
     depends_on:
@@ -117,7 +117,7 @@ services:
   kafka:
     image: apache/kafka:3.8.1
     container_name: lh_kafka_kraft
-    profiles: ["cdc"]
+    profiles: ["cdc", "lakehouse"]
     restart: unless-stopped
     mem_limit: 768m
     ports:
@@ -150,7 +150,7 @@ services:
   debezium-connect:
     image: quay.io/debezium/connect:2.7.3.Final
     container_name: lh_debezium_connect
-    profiles: ["cdc"]
+    profiles: ["cdc", "lakehouse"]
     restart: unless-stopped
     mem_limit: 960m
     depends_on:
@@ -186,7 +186,7 @@ services:
   debezium-init-connectors:
     image: python:3.12-slim
     container_name: lh_debezium_init
-    profiles: ["cdc"]
+    profiles: ["cdc", "lakehouse"]
     depends_on:
       debezium-connect:
         condition: service_healthy
@@ -205,7 +205,7 @@ services:
   kafka-ui:
     image: docker.redpanda.com/redpandadata/console:v2.7.2
     container_name: lh_kafka_console
-    profiles: ["cdc"]
+    profiles: ["cdc", "lakehouse"]
     restart: unless-stopped
     mem_limit: 192m
     depends_on:
@@ -222,10 +222,83 @@ services:
     networks:
       - lakehouse_net
 
+  # ==========================================================================
+  # CAMADA DATA LAKEHOUSE BRONZE & DATA QUALITY GATE / DLQ (Fase 3)
+  # ==========================================================================
+  minio:
+    image: pgsty/minio:latest
+    container_name: lh_minio_s3
+    profiles: ["lakehouse"]
+    restart: unless-stopped
+    mem_limit: 256m
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_lakehouse_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - lakehouse_net
+
+  minio-init-buckets:
+    build:
+      context: .
+      dockerfile: services/bronze_ingestor/Dockerfile
+    container_name: lh_minio_init
+    profiles: ["lakehouse"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    volumes:
+      - ./infra/minio:/scripts:ro
+    entrypoint: ["python", "/scripts/init_buckets.py"]
+    restart: "no"
+    networks:
+      - lakehouse_net
+
+  bronze-ingestor:
+    build:
+      context: .
+      dockerfile: services/bronze_ingestor/Dockerfile
+    container_name: lh_bronze_ingestor
+    profiles: ["lakehouse"]
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      kafka:
+        condition: service_healthy
+      debezium-init-connectors:
+        condition: service_completed_successfully
+      minio-init-buckets:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_GROUP_ID: bronze-lakehouse-ingestor-v1
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      BATCH_MAX_SIZE: "150"
+      BATCH_MAX_WAIT_SEC: "4.0"
+    networks:
+      - lakehouse_net
+
 volumes:
   postgres_oltp_data:
   mongo_oltp_data:
   kafka_kraft_data:
+  minio_lakehouse_data:
 
 networks:
   lakehouse_net:
