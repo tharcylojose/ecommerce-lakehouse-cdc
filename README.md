@@ -8,8 +8,10 @@
 ![MongoDB](https://img.shields.io/badge/MongoDB_7-ReplicaSet_Oplog-47A248?logo=mongodb&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Apache_Kafka-KRaft_Mode-231F20?logo=apachekafka&logoColor=white)
 ![Debezium](https://img.shields.io/badge/Debezium_2.7-Real--Time_CDC-FF6600)
+![MinIO](https://img.shields.io/badge/MinIO_S3-Parquet_%2B_DLQ-C72E49?logo=minio&logoColor=white)
+![Pandera](https://img.shields.io/badge/Pandera-Data_Quality_Gate-6E40C9)
 
-Plataforma fim-a-fim de Engenharia de Dados simulando um ecossistema real de e-commerce com **Polyglot Persistence (PostgreSQL 16 + MongoDB 7 Replica Set)**, captura de mudanças em tempo real (**CDC com Debezium + Apache Kafka KRaft**) e modelagem analítica em arquitetura **Data Lakehouse**.
+Plataforma fim-a-fim de Engenharia de Dados simulando um ecossistema real de e-commerce com **Polyglot Persistence (PostgreSQL 16 + MongoDB 7 Replica Set)**, captura de mudanças em tempo real (**CDC com Debezium + Apache Kafka KRaft**) e **Data Lakehouse em Parquet no MinIO S3** protegido por contratos **Pandera** e **Dead Letter Queue (DLQ)**.
 
 ---
 
@@ -21,7 +23,7 @@ Plataforma fim-a-fim de Engenharia de Dados simulando um ecossistema real de e-c
 
 ---
 
-## Arquitetura (OLTP Poliglota + Streaming CDC)
+## Arquitetura (OLTP Poliglota + Streaming CDC + Data Lakehouse Bronze & DLQ)
 
 ```mermaid
 flowchart LR
@@ -41,17 +43,28 @@ flowchart LR
     subgraph CDC["Streaming & Change Data Capture"]
         DBZ["Debezium Connect 2.7"]
         KF[("Apache Kafka 3.8\n(KRaft - Sem Zookeeper)")]
+        DLQ_T[("Tópico Kafka\ndlq.cdc.events")]
         UI["Redpanda Console (:8085)"]
     end
 
+    subgraph Lake["Data Lakehouse S3 (MinIO + Pandera Gate)"]
+        ING["Bronze Micro-Batch Ingestor\n(Pandera + PyArrow)"]
+        BRZ[("s3://bronze\n(Parquet Snappy Hive-Partitioned)")]
+        QRT[("s3://quarantine\n(Forensic JSONL)")]
+    end
+
     Sim -->|" Pedidos, Clientes e Mutações SCD2 "| API
-    Sim -->|" Clickstream, Reviews e Eventos Anômalos "| API
-    API -->|" SQLAlchemy Async "| PG
-    API -->|" Motor Async "| MG
-    PG -->|" Replication Slot (before + after) "| DBZ
+    Sim -->|" Clickstream, Reviews e Caos (8%) "| API
+    API --> PG
+    API --> MG
+    PG -->|" before + after "| DBZ
     MG -->|" Oplog Stream "| DBZ
-    DBZ -->|" JSON Envelopes "| KF
+    DBZ --> KF
     KF --> UI
+    KF -->|" Manual Offset Commit "| ING
+    ING -->|" Linhas Íntegras "| BRZ
+    ING -->|" Poison-Pill Isolation "| QRT
+    ING -->|" Alerta DLQ "| DLQ_T
 ```
 
 ---
@@ -64,52 +77,52 @@ flowchart LR
 | **OLTP Relacional** | PostgreSQL 16 | Dados transacionais (`clientes`, `produtos`, `pedidos`, `itens_pedido`) com `wal_level=logical` |
 | **OLTP NoSQL** | MongoDB 7 (`rs0`) | Clickstream de navegação e avaliações com atributos variáveis por categoria de produto |
 | **Change Data Capture** | Debezium Connect 2.7 | Captura não-intrusiva de `INSERT`, `UPDATE` e `DELETE` via `pgoutput` e Mongo *Change Streams* |
-| **Streaming Broker** | Apache Kafka 3.8 (KRaft) | Barramento de eventos distribuído operando sem Zookeeper, com *Dual Listeners* e limites de JVM |
-| **Observabilidade Kafka** | Redpanda Console | Inspeção visual em tempo real de tópicos CDC, partições, *offsets* e saúde dos conectores |
-| **Simulador & Caos** | Python + HTTPX + Faker | Geração contínua de funil de vendas, reajustes para histórico temporal (SCD2) e anomalias |
-| **Qualidade & CI/CD** | Pytest + Ruff + GitHub Actions | Testes de contratos, parser CDC, integração em tempo real e pipeline CI automatizado |
+| **Streaming Broker** | Apache Kafka 3.8 (KRaft) | Barramento de eventos distribuído sem Zookeeper + tópico dedicado `dlq.cdc.events` |
+| **Object Storage S3** | MinIO | Data Lakehouse compatível com AWS S3 separado nos buckets `bronze`, `silver`, `gold` e `quarantine` |
+| **Data Quality & Formato** | Pandera + PyArrow | Validação vetorial em nível de linha (*lazy*), isolamento de *poison pills* e escrita colunar Parquet (Snappy) |
+| **Qualidade & CI/CD** | Pytest + Ruff + GitHub Actions | Testes de contratos, parser CDC, roundtrip Parquet, quarentena DLQ e pipeline CI automatizado |
 
 ---
 
 ## Decisões de Engenharia Aplicadas
 
-- **CDC Desacoplado (Zero Dual-Writes):** A API transacional grava exclusivamente nos bancos OLTP; toda propagação para o barramento analítico acontece via leitura assíncrona dos logs de transação (*PostgreSQL WAL* e *MongoDB Oplog*), eliminando acoplamento e inconsistências de escrita dupla.
-- **Captura Completa de Estado (`before` + `after`):** As tabelas relacionais operam com `REPLICA IDENTITY FULL` e `decimal.handling.mode=double`, entregando valores monetários legíveis e permitindo auditar exatamente o valor anterior e o novo em cada reajuste de preço ou mudança cadastral.
-- **Registro Idempotente de Conectores:** Um serviço de inicialização provisiona os conectores via `PUT /connectors/{name}/config` na REST API do Kafka Connect, suportando criação e atualização declarativa sem conflitos `HTTP 409`.
-- **Otimização de Memória (KRaft + Go UI):** O Kafka roda em modo **KRaft** (eliminando o Zookeeper), com *heap* JVM controlada (`-Xmx512m` no broker e `-Xmx640m` no Connect), acompanhado pelo *Redpanda Console* em Go (~65 MB de RAM).
-- **Consistência Transacional & Modo Caos:** Pedidos utilizam `SELECT ... FOR UPDATE` em lote evitando queries N+1, enquanto `/eventos/legacy-webhook` injeta anomalias controladas no MongoDB *schemaless* para validação de *Data Quality Gates* a jusante.
+- **Micro-Batching & Commit Manual Síncrono (`At-Least-Once`):** O consumidor Bronze opera com `enable.auto.commit=False`, acumulando micro-lotes para evitar o *Small Files Problem* no Object Storage e só confirmando o *offset* no Kafka após a gravação atômica no MinIO S3 e na DLQ.
+- **Poison-Pill Isolation com Pandera:** Em vez de travar o lote inteiro ao encontrar dados sujos vindos do MongoDB *schemaless*, a validação `lazy=True` separa exatamente os índices reprovados, desviando anomalias para `s3://quarantine` e `dlq.cdc.events` com o rastreio da coluna e regra violada.
+- **Schemas PyArrow Explícitos & Particionamento Hive:** Todos os arquivos Parquet na camada Bronze seguem schemas colunares estritos (`ARROW_SCHEMAS`) comprimidos com *Snappy* e particionados em `source=.../entity=.../dt=YYYY-MM-DD/`, preservando metadados CDC (`_cdc_op`, `_cdc_ts_ms`, `_before_json`) e suportando *tombstones* de exclusão lógica.
+- **CDC Desacoplado (`before` + `after`) & Baixo Footprint de RAM:** `REPLICA IDENTITY FULL` no Postgres, *Change Streams* no MongoDB e Kafka em modo **KRaft** com limites explícitos de JVM.
 
 ---
 
 ## 🚀 Como Executar
 
-### Subindo OLTP + Streaming CDC completo
+### Subindo OLTP + CDC + Lakehouse Bronze Completo
 
 No **Windows PowerShell**:
 
 ```powershell
-# Sobe Postgres, Mongo rs0, FastAPI, Kafka KRaft, Debezium Connect, Console UI e Simulador
-./tasks.ps1 up-cdc
+# Sobe Postgres, Mongo rs0, FastAPI, Kafka KRaft, Debezium, MinIO S3, Bronze Ingestor e Simulador
+./tasks.ps1 up-lakehouse
 
-# Verifica se os conectores CDC (Postgres e Mongo) estão RUNNING
+# Consulta volume e quantidade de arquivos Parquet / Quarentena nos buckets do MinIO
+./tasks.ps1 lakehouse-status
+
+# Verifica conectores CDC e estatísticas OLTP
 ./tasks.ps1 cdc-status
-
-# Consulta saúde da API e estatísticas OLTP
-./tasks.ps1 health
 ./tasks.ps1 status
 ```
 
 No **Linux / macOS / WSL**:
 
 ```bash
-make up-cdc
+make up-lakehouse
+make lakehouse-status
 make cdc-status
-make status
 ```
 
 ### Interfaces disponíveis localmente
-- **Swagger UI (FastAPI):** `http://localhost:8000/docs`
-- **Redpanda Console (Tópicos Kafka & Conectores Debezium):** `http://localhost:8085`
+- **MinIO S3 Console (Buckets Bronze & Quarantine):** `http://localhost:9001` (`minioadmin` / `minioadmin123`)
+- **Redpanda Console (Tópicos Kafka, CDC & DLQ):** `http://localhost:8085`
+- **Swagger UI (FastAPI OLTP):** `http://localhost:8000/docs`
 - **Debezium Connect REST API:** `http://localhost:8083/connectors`
 
 ---
@@ -118,5 +131,5 @@ make status
 
 ```powershell
 ./tasks.ps1 lint    # Análise estática e formatação com Ruff
-./tasks.ps1 test    # Suíte unitária e de integração em tempo real (OLTP + CDC)
+./tasks.ps1 test    # Suíte unitária e de integração ao vivo (OLTP + CDC + Bronze Parquet & DLQ)
 ```
