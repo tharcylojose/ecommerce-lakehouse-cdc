@@ -3,8 +3,8 @@
     Automação nativa para Windows PowerShell da plataforma E-commerce Lakehouse & CDC.
 .EXAMPLE
     ./tasks.ps1 up-lakehouse
+    ./tasks.ps1 dbt-build
     ./tasks.ps1 lakehouse-status
-    ./tasks.ps1 ingest-bronze
     ./tasks.ps1 test
 #>
 param(
@@ -12,6 +12,7 @@ param(
     [ValidateSet(
         "up-oltp", "up-core", "up-cdc", "up-cdc-core",
         "up-lakehouse", "ingest-bronze", "lakehouse-status",
+        "dbt-build", "dbt-parse",
         "register-cdc", "cdc-status",
         "simulate", "status", "health", "test", "lint", "logs", "down", "clean", "help"
     )]
@@ -55,6 +56,21 @@ switch ($Task) {
             python infra/minio/init_buckets.py --status-only
         }
     }
+    "dbt-build" {
+        Write-Host "Executando pipeline Medallion dbt-duckdb (Silver -> SCD2 Snapshots -> Gold Star Schema -> Export MinIO)..." -ForegroundColor Cyan
+        if (Test-Path ".venv\Scripts\python.exe") {
+            .\.venv\Scripts\python.exe lakehouse_dbt/run_medallion.py
+        } else {
+            python lakehouse_dbt/run_medallion.py
+        }
+    }
+    "dbt-parse" {
+        if (Test-Path ".venv\Scripts\dbt.exe") {
+            .\.venv\Scripts\dbt.exe parse --target ci --profiles-dir lakehouse_dbt --project-dir lakehouse_dbt
+        } else {
+            dbt parse --target ci --profiles-dir lakehouse_dbt --project-dir lakehouse_dbt
+        }
+    }
     "register-cdc" {
         python infra/debezium/register_connectors.py
     }
@@ -96,11 +112,9 @@ switch ($Task) {
     }
     default {
         Write-Host "`nComandos disponíveis (./tasks.ps1 <comando>):" -ForegroundColor Yellow
-        Write-Host "  up-oltp          -> Sobe apenas OLTP (Postgres, Mongo rs0, FastAPI e Simulador)"
-        Write-Host "  up-cdc           -> Sobe OLTP + CDC Completo (Kafka KRaft, Debezium e UI :8085)"
-        Write-Host "  up-lakehouse     -> Sobe OLTP + CDC + Lakehouse Bronze (MinIO :9001 + Bronze Ingestor + DLQ)"
-        Write-Host "  ingest-bronze    -> Drena eventos pendentes do Kafka para Parquet/DLQ e mostra resumo"
-        Write-Host "  lakehouse-status -> Lista contagem de arquivos e tamanho nos buckets do MinIO"
+        Write-Host "  up-lakehouse     -> Sobe toda a stack OLTP + CDC + MinIO S3 + Bronze Ingestor"
+        Write-Host "  dbt-build        -> Executa dbt (Silver + Snapshots SCD2 + Gold Star Schema + Testes) e exporta Parquet ao MinIO"
+        Write-Host "  lakehouse-status -> Lista contagem de arquivos e volume em s3://bronze, silver, gold e quarantine"
         Write-Host "  cdc-status       -> Exibe saúde das tasks dos conectores Postgres e MongoDB"
         Write-Host "  simulate         -> Dispara lote controlado de jornadas + caos (ex: ./tasks.ps1 simulate 30)"
         Write-Host "  health / status  -> Verifica saúde da API e contagens OLTP"
