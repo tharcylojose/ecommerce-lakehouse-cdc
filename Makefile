@@ -1,4 +1,4 @@
-.PHONY: up-oltp up-cdc up-cdc-core register-cdc cdc-status down logs simulate test lint status
+.PHONY: up-oltp up-cdc up-cdc-core up-lakehouse ingest-bronze lakehouse-status register-cdc cdc-status down logs simulate test lint status
 
 # Sobe apenas a camada OLTP (Postgres + Mongo ReplicaSet + FastAPI + Simulador)
 up-oltp:
@@ -8,9 +8,21 @@ up-oltp:
 up-cdc:
 	docker compose --profile cdc up -d --build
 
-# Sobe OLTP + CDC sem o loop infinito do simulador (ideal para testes controlados)
+# Sobe OLTP + CDC sem o loop infinito do simulador
 up-cdc-core:
 	docker compose --profile cdc up -d --build postgres mongo mongo-init-replica api kafka debezium-connect debezium-init-connectors kafka-ui
+
+# Sobe OLTP + CDC + Lakehouse Bronze completo (MinIO S3 + Pandera Gate + DLQ + Simulador)
+up-lakehouse:
+	docker compose --profile lakehouse up -d --build
+
+# Executa um ciclo controlado (--drain) do ingestor Bronze e exibe resumo Parquet vs Quarentena
+ingest-bronze:
+	docker compose --profile lakehouse run --rm --no-deps bronze-ingestor python ingestor.py --drain
+
+# Exibe quantidade de arquivos Parquet e volume em cada bucket do MinIO (bronze, silver, gold, quarantine)
+lakehouse-status:
+	python infra/minio/init_buckets.py --status-only
 
 # Registra ou atualiza idempotentemente os conectores Debezium
 register-cdc:
@@ -42,12 +54,12 @@ lint:
 
 # Acompanha logs em tempo real
 logs:
-	docker compose --profile cdc logs -f
+	docker compose --profile lakehouse logs -f
 
 # Derruba containers mantendo volumes
 down:
-	docker compose --profile oltp --profile cdc down
+	docker compose --profile oltp --profile cdc --profile lakehouse down
 
 # Derruba tudo e limpa volumes (reset completo)
 clean:
-	docker compose --profile oltp --profile cdc down -v
+	docker compose --profile oltp --profile cdc --profile lakehouse down -v
