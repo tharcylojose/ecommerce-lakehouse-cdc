@@ -2,8 +2,8 @@
 .SYNOPSIS
     Automação nativa para Windows PowerShell da plataforma E-commerce Lakehouse & CDC.
 .EXAMPLE
-    ./tasks.ps1 up-lakehouse
-    ./tasks.ps1 dbt-build
+    ./tasks.ps1 up-orchestration
+    ./tasks.ps1 trigger-dag
     ./tasks.ps1 lakehouse-status
     ./tasks.ps1 test
 #>
@@ -11,7 +11,8 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet(
         "up-oltp", "up-core", "up-cdc", "up-cdc-core",
-        "up-lakehouse", "ingest-bronze", "lakehouse-status",
+        "up-lakehouse", "up-orchestration", "trigger-dag",
+        "ingest-bronze", "lakehouse-status",
         "dbt-build", "dbt-parse",
         "register-cdc", "cdc-status",
         "simulate", "status", "health", "test", "lint", "logs", "down", "clean", "help"
@@ -44,6 +45,16 @@ switch ($Task) {
     "up-lakehouse" {
         Write-Host "Subindo OLTP + CDC + Lakehouse Bronze (MinIO S3 + Pandera Gate + DLQ + Simulator)..." -ForegroundColor Cyan
         docker compose --profile lakehouse up -d --build
+    }
+    "up-orchestration" {
+        Write-Host "Subindo stack completa com Orquestração Apache Airflow 2.10 (LocalExecutor + dbt-duckdb)..." -ForegroundColor Cyan
+        docker compose --profile orchestration up -d --build
+    }
+    "trigger-dag" {
+        $pair = "admin:admin123"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
+        $headers = @{ Authorization = "Basic $encoded"; "Content-Type" = "application/json" }
+        Invoke-RestMethod -Method Post -Uri "http://localhost:8088/api/v1/dags/lakehouse_medallion_pipeline/dagRuns" -Headers $headers -Body "{}" | ConvertTo-Json -Depth 5
     }
     "ingest-bronze" {
         Write-Host "Executando ciclo controlado (--drain) do Bronze Ingestor..." -ForegroundColor Cyan
@@ -102,22 +113,22 @@ switch ($Task) {
         }
     }
     "logs" {
-        docker compose --profile lakehouse logs -f
+        docker compose --profile orchestration logs -f
     }
     "down" {
-        docker compose --profile oltp --profile cdc --profile lakehouse down
+        docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down
     }
     "clean" {
-        docker compose --profile oltp --profile cdc --profile lakehouse down -v
+        docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down -v
     }
     default {
         Write-Host "`nComandos disponíveis (./tasks.ps1 <comando>):" -ForegroundColor Yellow
-        Write-Host "  up-lakehouse     -> Sobe toda a stack OLTP + CDC + MinIO S3 + Bronze Ingestor"
-        Write-Host "  dbt-build        -> Executa dbt (Silver + Snapshots SCD2 + Gold Star Schema + Testes) e exporta Parquet ao MinIO"
-        Write-Host "  lakehouse-status -> Lista contagem de arquivos e volume em s3://bronze, silver, gold e quarantine"
+        Write-Host "  up-orchestration -> Sobe stack completa incluindo Apache Airflow (:8088)"
+        Write-Host "  trigger-dag      -> Dispara execução imediata da DAG Medallion via REST API"
+        Write-Host "  up-lakehouse     -> Sobe OLTP + CDC + MinIO S3 + Bronze Ingestor"
+        Write-Host "  dbt-build        -> Executa dbt localmente e exporta Parquet ao MinIO"
+        Write-Host "  lakehouse-status -> Lista contagem de arquivos e volume nos buckets do MinIO"
         Write-Host "  cdc-status       -> Exibe saúde das tasks dos conectores Postgres e MongoDB"
-        Write-Host "  simulate         -> Dispara lote controlado de jornadas + caos (ex: ./tasks.ps1 simulate 30)"
-        Write-Host "  health / status  -> Verifica saúde da API e contagens OLTP"
         Write-Host "  test / lint      -> Executa pytest e ruff"
         Write-Host "  down / clean     -> Para containers (clean também remove volumes)`n"
     }

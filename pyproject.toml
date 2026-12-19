@@ -61,4 +61,5 @@ known-first-party = [
     "contracts",
     "init_buckets",
     "run_medallion",
+    "medallion_tasks",
 ]

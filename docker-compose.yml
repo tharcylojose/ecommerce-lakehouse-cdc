@@ -98,7 +98,7 @@ services:
       context: ./services/simulator
       dockerfile: Dockerfile
     container_name: lh_traffic_simulator
-    profiles: ["oltp", "cdc", "lakehouse"]
+    profiles: ["oltp", "cdc", "lakehouse", "orchestration"]
     restart: unless-stopped
     mem_limit: 256m
     depends_on:
@@ -106,7 +106,7 @@ services:
         condition: service_healthy
     environment:
       API_BASE_URL: http://api:8000
-      SIMULATOR_INTERVAL_SEC: ${SIMULATOR_INTERVAL_SEC:-1.5}
+      SIMULATOR_INTERVAL_SEC: ${SIMULATOR_INTERVAL_SEC:-3.5}
       CHAOS_RATE: ${CHAOS_RATE:-0.08}
     networks:
       - lakehouse_net
@@ -117,7 +117,7 @@ services:
   kafka:
     image: apache/kafka:3.8.1
     container_name: lh_kafka_kraft
-    profiles: ["cdc", "lakehouse"]
+    profiles: ["cdc", "lakehouse", "orchestration"]
     restart: unless-stopped
     mem_limit: 768m
     ports:
@@ -150,7 +150,7 @@ services:
   debezium-connect:
     image: quay.io/debezium/connect:2.7.3.Final
     container_name: lh_debezium_connect
-    profiles: ["cdc", "lakehouse"]
+    profiles: ["cdc", "lakehouse", "orchestration"]
     restart: unless-stopped
     mem_limit: 960m
     depends_on:
@@ -186,7 +186,7 @@ services:
   debezium-init-connectors:
     image: python:3.12-slim
     container_name: lh_debezium_init
-    profiles: ["cdc", "lakehouse"]
+    profiles: ["cdc", "lakehouse", "orchestration"]
     depends_on:
       debezium-connect:
         condition: service_healthy
@@ -205,7 +205,7 @@ services:
   kafka-ui:
     image: docker.redpanda.com/redpandadata/console:v2.7.2
     container_name: lh_kafka_console
-    profiles: ["cdc", "lakehouse"]
+    profiles: ["cdc", "lakehouse", "orchestration"]
     restart: unless-stopped
     mem_limit: 192m
     depends_on:
@@ -228,7 +228,7 @@ services:
   minio:
     image: pgsty/minio:latest
     container_name: lh_minio_s3
-    profiles: ["lakehouse"]
+    profiles: ["lakehouse", "orchestration"]
     restart: unless-stopped
     mem_limit: 256m
     command: ["server", "/data", "--console-address", ":9001"]
@@ -253,7 +253,7 @@ services:
       context: .
       dockerfile: services/bronze_ingestor/Dockerfile
     container_name: lh_minio_init
-    profiles: ["lakehouse"]
+    profiles: ["lakehouse", "orchestration"]
     depends_on:
       minio:
         condition: service_healthy
@@ -273,7 +273,7 @@ services:
       context: .
       dockerfile: services/bronze_ingestor/Dockerfile
     container_name: lh_bronze_ingestor
-    profiles: ["lakehouse"]
+    profiles: ["lakehouse", "orchestration"]
     restart: unless-stopped
     mem_limit: 384m
     depends_on:
@@ -289,8 +289,60 @@ services:
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
-      BATCH_MAX_SIZE: "150"
-      BATCH_MAX_WAIT_SEC: "4.0"
+      BATCH_MAX_SIZE: "200"
+      BATCH_MAX_WAIT_SEC: "8.0"
+    networks:
+      - lakehouse_net
+
+  # ==========================================================================
+  # CAMADA DE ORQUESTRAÇÃO MEDALLION & AUDITORIA (Apache Airflow - Fase 5)
+  # ==========================================================================
+  airflow:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    container_name: lh_airflow
+    profiles: ["orchestration"]
+    restart: unless-stopped
+    mem_limit: 1280m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init-buckets:
+        condition: service_completed_successfully
+    ports:
+      - "${AIRFLOW_PORT:-8088}:8080"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-lakehouse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lakehouse_pwd}
+      AIRFLOW_META_DB: airflow_meta
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin123}
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-lakehouse}:${POSTGRES_PASSWORD:-lakehouse_pwd}@postgres:5432/airflow_meta
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session"
+      AIRFLOW__WEBSERVER__WORKERS: "2"
+      AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "30"
+      MINIO_ENDPOINT: http://minio:9000
+      DUCKDB_S3_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      DUCKDB_PATH: /opt/airflow/lakehouse_data/lakehouse.duckdb
+      DBT_PROJECT_DIR: /opt/airflow/lakehouse_dbt
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ./lakehouse_dbt:/opt/airflow/lakehouse_dbt:ro
+      - airflow_duckdb_state:/opt/airflow/lakehouse_data
+      - airflow_logs_data:/opt/airflow/logs
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
     networks:
       - lakehouse_net
 
@@ -299,6 +351,8 @@ volumes:
   mongo_oltp_data:
   kafka_kraft_data:
   minio_lakehouse_data:
+  airflow_duckdb_state:
+  airflow_logs_data:
 
 networks:
   lakehouse_net:

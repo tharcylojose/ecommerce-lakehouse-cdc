@@ -5,3 +5,12 @@ __pycache__
 .git
 .pytest_cache
 .ruff_cache
+data
+*.duckdb
+*.duckdb.wal
+lakehouse_dbt/target
+lakehouse_dbt/logs
+lakehouse_dbt/dbt_packages
+lakehouse_dbt/.user.yml
+airflow/logs
+docs

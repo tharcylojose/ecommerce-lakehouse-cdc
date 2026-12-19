@@ -1,4 +1,4 @@
-.PHONY: up-oltp up-cdc up-cdc-core up-lakehouse ingest-bronze lakehouse-status dbt-build dbt-parse register-cdc cdc-status down logs simulate test lint status
+.PHONY: up-oltp up-cdc up-cdc-core up-lakehouse up-orchestration trigger-dag ingest-bronze lakehouse-status dbt-build dbt-parse register-cdc cdc-status down logs simulate test lint status
 
 up-oltp:
 	docker compose --profile oltp up -d --build
@@ -12,17 +12,23 @@ up-cdc-core:
 up-lakehouse:
 	docker compose --profile lakehouse up -d --build
 
+# Sobe stack completa incluindo Apache Airflow 2.10 (LocalExecutor + dbt-duckdb)
+up-orchestration:
+	docker compose --profile orchestration up -d --build
+
+# Dispara uma execução imediata da DAG lakehouse_medallion_pipeline via REST API
+trigger-dag:
+	curl -s -u admin:admin123 -X POST -H "Content-Type: application/json" -d '{}' http://localhost:8088/api/v1/dags/lakehouse_medallion_pipeline/dagRuns | python -m json.tool
+
 ingest-bronze:
 	docker compose --profile lakehouse run --rm --no-deps bronze-ingestor python ingestor.py --drain
 
 lakehouse-status:
 	python infra/minio/init_buckets.py --status-only
 
-# Executa transformação Medallion completa (Silver -> SCD2 Snapshots -> Gold Star Schema + Testes dbt + Export S3)
 dbt-build:
 	python lakehouse_dbt/run_medallion.py
 
-# Compila e valida grafo dbt sem rede
 dbt-parse:
 	dbt parse --target ci --profiles-dir lakehouse_dbt --project-dir lakehouse_dbt
 
@@ -48,10 +54,10 @@ lint:
 	ruff check .
 
 logs:
-	docker compose --profile lakehouse logs -f
+	docker compose --profile orchestration logs -f
 
 down:
-	docker compose --profile oltp --profile cdc --profile lakehouse down
+	docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down
 
 clean:
-	docker compose --profile oltp --profile cdc --profile lakehouse down -v
+	docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down -v
