@@ -128,6 +128,16 @@ def test_integracao_medallion_dbt_scd2_e_exportacao_s3(tmp_path: Path) -> None:
     con.close()
     assert qtd_inicial >= 12
 
+    def _contar_objetos_s3(prefixo: str) -> int:
+        pag = s3.get_paginator("list_objects_v2")
+        return sum(
+            len(p.get("Contents", [])) for p in pag.paginate(Bucket="bronze", Prefix=prefixo)
+        )
+
+    # Contabiliza arquivos Parquet de produtos na Bronze (paginado acima do limite de 1000 do S3)
+    prefixo_prod = "source=postgresql/entity=produtos/"
+    arqs_antes = _contar_objetos_s3(prefixo_prod)
+
     # Dispara um reajuste real de preço na FastAPI para criar nova versão histórica SCD Tipo 2
     produtos = httpx.get("http://localhost:8000/produtos", timeout=5.0).json()
     alvo = produtos[0]
@@ -139,8 +149,14 @@ def test_integracao_medallion_dbt_scd2_e_exportacao_s3(tmp_path: Path) -> None:
     )
     assert resp_patch.status_code == 200
 
-    # Aguarda o Debezium + Bronze Ingestor gravarem o novo Parquet em s3://bronze (~6s)
-    time.sleep(6.0)
+    # Aguarda de forma determinística o Bronze Ingestor persistir o novo micro-batch Parquet no S3
+    prazo_s3 = time.time() + 20.0
+    while time.time() < prazo_s3:
+        if _contar_objetos_s3(prefixo_prod) > arqs_antes:
+            break
+        time.sleep(1.0)
+    else:
+        pytest.fail("Timeout aguardando Bronze Ingestor gravar novo Parquet de produtos no S3.")
 
     # 2ª execução: comprova fechamento da versão antiga e abertura da nova versão SCD Tipo 2
     _run_dbt_cli(
