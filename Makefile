@@ -1,4 +1,12 @@
-.PHONY: up-oltp up-cdc up-cdc-core up-lakehouse up-orchestration trigger-dag ingest-bronze lakehouse-status dbt-build dbt-parse register-cdc cdc-status down logs simulate test lint status
+.PHONY: up-full up-dashboard up-oltp up-cdc up-cdc-core up-lakehouse up-orchestration trigger-dag ingest-bronze lakehouse-status dbt-build dbt-parse register-cdc cdc-status down logs simulate test lint status
+
+# Sobe TODA a plataforma fim-a-fim (11 containers: OLTP + CDC + MinIO/DLQ + Airflow + Dashboard Streamlit)
+up-full:
+	docker compose --profile full up -d --build
+
+# Sobe/atualiza apenas o container do Dashboard Streamlit (:8501)
+up-dashboard:
+	docker compose --profile viz up -d --build dashboard
 
 up-oltp:
 	docker compose --profile oltp up -d --build
@@ -12,11 +20,9 @@ up-cdc-core:
 up-lakehouse:
 	docker compose --profile lakehouse up -d --build
 
-# Sobe stack completa incluindo Apache Airflow 2.10 (LocalExecutor + dbt-duckdb)
 up-orchestration:
 	docker compose --profile orchestration up -d --build
 
-# Dispara uma execução imediata da DAG lakehouse_medallion_pipeline via REST API
 trigger-dag:
 	curl -s -u admin:admin123 -X POST -H "Content-Type: application/json" -d '{}' http://localhost:8088/api/v1/dags/lakehouse_medallion_pipeline/dagRuns | python -m json.tool
 
@@ -54,10 +60,10 @@ lint:
 	ruff check .
 
 logs:
-	docker compose --profile orchestration logs -f
+	docker compose --profile full logs -f
 
 down:
-	docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down
+	docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration --profile viz --profile full down
 
 clean:
-	docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down -v
+	docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration --profile viz --profile full down -v

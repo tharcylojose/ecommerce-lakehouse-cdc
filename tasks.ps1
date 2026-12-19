@@ -2,7 +2,7 @@
 .SYNOPSIS
     Automação nativa para Windows PowerShell da plataforma E-commerce Lakehouse & CDC.
 .EXAMPLE
-    ./tasks.ps1 up-orchestration
+    ./tasks.ps1 up-full
     ./tasks.ps1 trigger-dag
     ./tasks.ps1 lakehouse-status
     ./tasks.ps1 test
@@ -10,6 +10,7 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet(
+        "up-full", "up-dashboard",
         "up-oltp", "up-core", "up-cdc", "up-cdc-core",
         "up-lakehouse", "up-orchestration", "trigger-dag",
         "ingest-bronze", "lakehouse-status",
@@ -26,6 +27,14 @@ param(
 $ErrorActionPreference = "Stop"
 
 switch ($Task) {
+    "up-full" {
+        Write-Host "Subindo PLATAFORMA COMPLETA (11 containers: OLTP + CDC + MinIO/DLQ + Airflow + Streamlit)..." -ForegroundColor Cyan
+        docker compose --profile full up -d --build
+    }
+    "up-dashboard" {
+        Write-Host "Subindo Dashboard Executivo & DataOps Streamlit (:8501)..." -ForegroundColor Cyan
+        docker compose --profile viz up -d --build dashboard
+    }
     "up-oltp" {
         Write-Host "Subindo camada OLTP completa (PostgreSQL + MongoDB rs0 + FastAPI + Simulator)..." -ForegroundColor Cyan
         docker compose --profile oltp up -d --build
@@ -47,7 +56,7 @@ switch ($Task) {
         docker compose --profile lakehouse up -d --build
     }
     "up-orchestration" {
-        Write-Host "Subindo stack completa com Orquestração Apache Airflow 2.10 (LocalExecutor + dbt-duckdb)..." -ForegroundColor Cyan
+        Write-Host "Subindo stack com Orquestração Apache Airflow 2.10 (:8088)..." -ForegroundColor Cyan
         docker compose --profile orchestration up -d --build
     }
     "trigger-dag" {
@@ -113,23 +122,23 @@ switch ($Task) {
         }
     }
     "logs" {
-        docker compose --profile orchestration logs -f
+        docker compose --profile full logs -f
     }
     "down" {
-        docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down
+        docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration --profile viz --profile full down
     }
     "clean" {
-        docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration down -v
+        docker compose --profile oltp --profile cdc --profile lakehouse --profile orchestration --profile viz --profile full down -v
     }
     default {
         Write-Host "`nComandos disponíveis (./tasks.ps1 <comando>):" -ForegroundColor Yellow
-        Write-Host "  up-orchestration -> Sobe stack completa incluindo Apache Airflow (:8088)"
+        Write-Host "  up-full          -> Sobe TODA a plataforma (11 containers, incluindo Airflow :8088 e Streamlit :8501)"
+        Write-Host "  up-dashboard     -> Sobe/atualiza apenas o container do Dashboard Streamlit (:8501)"
         Write-Host "  trigger-dag      -> Dispara execução imediata da DAG Medallion via REST API"
-        Write-Host "  up-lakehouse     -> Sobe OLTP + CDC + MinIO S3 + Bronze Ingestor"
         Write-Host "  dbt-build        -> Executa dbt localmente e exporta Parquet ao MinIO"
         Write-Host "  lakehouse-status -> Lista contagem de arquivos e volume nos buckets do MinIO"
         Write-Host "  cdc-status       -> Exibe saúde das tasks dos conectores Postgres e MongoDB"
-        Write-Host "  test / lint      -> Executa pytest e ruff"
+        Write-Host "  test / lint      -> Executa pytest (27 testes) e ruff"
         Write-Host "  down / clean     -> Para containers (clean também remove volumes)`n"
     }
 }
