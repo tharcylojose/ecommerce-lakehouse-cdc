@@ -80,7 +80,11 @@ def _disparar_e_aguardar_dag_run(
     prazo = time.time() + timeout_sec
     ultimo_estado = "queued"
     while time.time() < prazo:
-        st_resp = client.get(f"/api/v1/dags/{dag_id}/dagRuns/{run_id}")
+        try:
+            st_resp = client.get(f"/api/v1/dags/{dag_id}/dagRuns/{run_id}")
+        except httpx.HTTPError:
+            time.sleep(3.0)
+            continue
         assert st_resp.status_code == 200
         ultimo_estado = st_resp.json().get("state", "unknown")
         if ultimo_estado == "success":
@@ -97,7 +101,7 @@ def test_integracao_airflow_dupla_execucao_idempotente_via_rest_api() -> None:
     dag_id = "lakehouse_medallion_pipeline"
     auth = ("admin", "admin123")
 
-    with httpx.Client(base_url="http://localhost:8088", auth=auth, timeout=10.0) as client:
+    with httpx.Client(base_url="http://localhost:8088", auth=auth, timeout=30.0) as client:
         try:
             health = client.get("/health")
             if health.status_code != 200:

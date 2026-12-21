@@ -62,4 +62,5 @@ known-first-party = [
     "init_buckets",
     "run_medallion",
     "medallion_tasks",
+    "queries",
 ]

@@ -98,7 +98,7 @@ services:
       context: ./services/simulator
       dockerfile: Dockerfile
     container_name: lh_traffic_simulator
-    profiles: ["oltp", "cdc", "lakehouse", "orchestration"]
+    profiles: ["oltp", "cdc", "lakehouse", "orchestration", "full"]
     restart: unless-stopped
     mem_limit: 256m
     depends_on:
@@ -117,7 +117,7 @@ services:
   kafka:
     image: apache/kafka:3.8.1
     container_name: lh_kafka_kraft
-    profiles: ["cdc", "lakehouse", "orchestration"]
+    profiles: ["cdc", "lakehouse", "orchestration", "full"]
     restart: unless-stopped
     mem_limit: 768m
     ports:
@@ -150,7 +150,7 @@ services:
   debezium-connect:
     image: quay.io/debezium/connect:2.7.3.Final
     container_name: lh_debezium_connect
-    profiles: ["cdc", "lakehouse", "orchestration"]
+    profiles: ["cdc", "lakehouse", "orchestration", "full"]
     restart: unless-stopped
     mem_limit: 960m
     depends_on:
@@ -186,7 +186,7 @@ services:
   debezium-init-connectors:
     image: python:3.12-slim
     container_name: lh_debezium_init
-    profiles: ["cdc", "lakehouse", "orchestration"]
+    profiles: ["cdc", "lakehouse", "orchestration", "full"]
     depends_on:
       debezium-connect:
         condition: service_healthy
@@ -205,7 +205,7 @@ services:
   kafka-ui:
     image: docker.redpanda.com/redpandadata/console:v2.7.2
     container_name: lh_kafka_console
-    profiles: ["cdc", "lakehouse", "orchestration"]
+    profiles: ["cdc", "lakehouse", "orchestration", "full"]
     restart: unless-stopped
     mem_limit: 192m
     depends_on:
@@ -228,7 +228,7 @@ services:
   minio:
     image: pgsty/minio:latest
     container_name: lh_minio_s3
-    profiles: ["lakehouse", "orchestration"]
+    profiles: ["lakehouse", "orchestration", "viz", "full"]
     restart: unless-stopped
     mem_limit: 256m
     command: ["server", "/data", "--console-address", ":9001"]
@@ -253,7 +253,7 @@ services:
       context: .
       dockerfile: services/bronze_ingestor/Dockerfile
     container_name: lh_minio_init
-    profiles: ["lakehouse", "orchestration"]
+    profiles: ["lakehouse", "orchestration", "full"]
     depends_on:
       minio:
         condition: service_healthy
@@ -273,7 +273,7 @@ services:
       context: .
       dockerfile: services/bronze_ingestor/Dockerfile
     container_name: lh_bronze_ingestor
-    profiles: ["lakehouse", "orchestration"]
+    profiles: ["lakehouse", "orchestration", "full"]
     restart: unless-stopped
     mem_limit: 384m
     depends_on:
@@ -302,7 +302,7 @@ services:
       context: .
       dockerfile: airflow/Dockerfile
     container_name: lh_airflow
-    profiles: ["orchestration"]
+    profiles: ["orchestration", "full"]
     restart: unless-stopped
     mem_limit: 1280m
     depends_on:
@@ -343,6 +343,35 @@ services:
       interval: 10s
       timeout: 5s
       retries: 20
+    networks:
+      - lakehouse_net
+
+  # ==========================================================================
+  # CAMADA DE VISUALIZAÇÃO EXECUTIVA & DATAOPS (Streamlit + DuckDB - Fase 6)
+  # ==========================================================================
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: lh_streamlit_dashboard
+    profiles: ["viz", "full"]
+    restart: unless-stopped
+    mem_limit: 320m
+    depends_on:
+      minio:
+        condition: service_healthy
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      DUCKDB_S3_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8501/_stcore/health >/dev/null || exit 1"]
+      interval: 8s
+      timeout: 5s
+      retries: 12
     networks:
       - lakehouse_net
 
